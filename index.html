@@ -75,6 +75,11 @@
     <input id="satGlow" type="range" min="0" max="300" step="1" value="100"/>
   </div>
   <div class="row">
+    <div><span id="lblMusic">音乐</span> · <span id="lblMusicVol">音量</span> <span id="musicVolTxt">35%</span></div>
+    <button id="btnMusic">播放 Lo-fi</button>
+    <input id="musicVol" type="range" min="0" max="100" step="1" value="35"/>
+  </div>
+  <div class="row">
     <label><input id="forceFull" type="checkbox"/> <span id="lblForceFull">强制全量</span></label>
     <label><input id="toggleCloud" type="checkbox" checked/> <span id="lblCloud">云层</span></label>
     <label><input id="toggleHaze" type="checkbox" checked/> <span id="lblHaze">雾层</span></label>
@@ -96,6 +101,7 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.140.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.140.0/examples/js/shaders/CopyShader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.140.0/examples/js/shaders/FXAAShader.js"></script>
+<script src="./assets/js/lofi-music-service.js"></script>
 
 <script>
 (() => {
@@ -107,6 +113,8 @@
   let currentLang = "zh";
   let lastLodIsFull = false;
   let isHudVisible = true;
+  let isMusicPlaying = false;
+  let isMusicAvailable = true;
   const I18N = {
     zh: {
       hudSub: "GPU 环形轨道 · LOD · 无尾迹",
@@ -119,6 +127,11 @@
       lblFov: "FOV",
       btnFovReset: "FOV复位",
       lblSatGlow: "卫星发光",
+      lblMusic: "音乐",
+      lblMusicVol: "音量",
+      btnMusicPlay: "播放 Lo-fi",
+      btnMusicPause: "暂停 Lo-fi",
+      musicUnavailable: "音乐不可用",
       lblForceFull: "强制全量",
       lblCloud: "云层",
       lblHaze: "雾层",
@@ -156,6 +169,11 @@
       lblFov: "FOV",
       btnFovReset: "Reset FOV",
       lblSatGlow: "Sat Glow",
+      lblMusic: "Music",
+      lblMusicVol: "Volume",
+      btnMusicPlay: "Play Lo-fi",
+      btnMusicPause: "Pause Lo-fi",
+      musicUnavailable: "Music Unavailable",
       lblForceFull: "Force Full",
       lblCloud: "Clouds",
       lblHaze: "Haze",
@@ -221,6 +239,20 @@
     const el = document.getElementById(id);
     if (el) el.textContent = tr(key);
   }
+  function syncMusicUi(){
+    const btnMusicEl = document.getElementById("btnMusic");
+    const musicVolEl = document.getElementById("musicVol");
+    const musicVolTxtEl = document.getElementById("musicVolTxt");
+    if (musicVolEl && musicVolTxtEl) {
+      const volumePercent = musicVolEl.valueAsNumber || parseFloat(musicVolEl.value) || 0;
+      musicVolTxtEl.textContent = `${Math.round(volumePercent)}%`;
+    }
+    if (btnMusicEl) {
+      btnMusicEl.textContent = isMusicAvailable
+        ? tr(isMusicPlaying ? "btnMusicPause" : "btnMusicPlay")
+        : tr("musicUnavailable");
+    }
+  }
   function layoutHudToggle(){
     const hudEl = document.getElementById("hud");
     const hudToggleEl = document.getElementById("hudToggle");
@@ -258,6 +290,8 @@
     setTextById("lblFov", "lblFov");
     setTextById("btnFovReset", "btnFovReset");
     setTextById("lblSatGlow", "lblSatGlow");
+    setTextById("lblMusic", "lblMusic");
+    setTextById("lblMusicVol", "lblMusicVol");
     setTextById("lblForceFull", "lblForceFull");
     setTextById("lblCloud", "lblCloud");
     setTextById("lblHaze", "lblHaze");
@@ -268,6 +302,7 @@
     if (lodEl) lodEl.textContent = lodModeText(lastLodIsFull);
     const langSelEl = document.getElementById("langSel");
     if (langSelEl) langSelEl.value = currentLang;
+    syncMusicUi();
     syncHudToggleUi();
   }
   const savedLang = (() => {
@@ -2156,6 +2191,7 @@ const vertexGLSL = `
 
   uniform float u_a;      // base semi-major axis
   uniform float u_n;      // base mean motion
+  uniform float u_motionDir; // +1 / -1, controls orbital direction in-plane
   uniform float u_sinI;
   uniform float u_cosI;
 
@@ -2173,7 +2209,7 @@ const vertexGLSL = `
     float a = u_a + a_alt;
     float n = sqrt(3.986004418e14 / (a * a * a));
     
-    float u = mod(M0 + n * u_time, 6.283185307179586);
+    float u = mod(M0 + u_motionDir * n * u_time, 6.283185307179586);
     float cu = cos(u);
     float su = sin(u);
 
@@ -2400,6 +2436,8 @@ function raanForLTAN(date, ltanHours){
         u_theta:{ value: 0 },
         u_a: { value: a },
         u_n: { value: n },
+        // Keep SSO unchanged; flip non-SSO 30deg shells to match eastward visual expectation.
+        u_motionDir: { value: sh.isSSO ? 1.0 : -1.0 },
         u_sinI:{ value: sinI },
         u_cosI:{ value: cosI },
         u_color:{ value: sh.color.clone() },
@@ -2471,6 +2509,8 @@ function raanForLTAN(date, ltanHours){
   const togglePerf = document.getElementById("togglePerf");
   const langSel = document.getElementById("langSel");
   const hudToggle = document.getElementById("hudToggle");
+  const btnMusic = document.getElementById("btnMusic");
+  const musicVol = document.getElementById("musicVol");
   let perfEnabled = true;
   if (hudToggle) {
     hudToggle.addEventListener("click", () => {
@@ -2484,6 +2524,47 @@ function raanForLTAN(date, ltanHours){
       try {
         localStorage.setItem(LANG_STORAGE_KEY, currentLang);
       } catch (_) {}
+    });
+  }
+
+  const lofiMusic = typeof window.ODCLofiMusicService === "function"
+    ? new window.ODCLofiMusicService({
+      storageKey: "odc_lofi_music_state_v1",
+      initialVolume: 0.35,
+      bpm: 72
+    })
+    : null;
+
+  if (lofiMusic) {
+    lofiMusic.onStateChange((state) => {
+      isMusicPlaying = state.isPlaying;
+      if (musicVol) {
+        musicVol.value = String(Math.round((state.volume || 0) * 100));
+      }
+      syncMusicUi();
+    });
+  } else {
+    isMusicAvailable = false;
+    if (btnMusic) btnMusic.disabled = true;
+    if (musicVol) musicVol.disabled = true;
+    syncMusicUi();
+  }
+
+  if (musicVol) {
+    musicVol.addEventListener("input", () => {
+      const normalized = (musicVol.valueAsNumber || parseFloat(musicVol.value) || 0) / 100;
+      if (lofiMusic) lofiMusic.setVolume(normalized);
+      syncMusicUi();
+    });
+  }
+  if (btnMusic) {
+    btnMusic.addEventListener("click", async () => {
+      if (!lofiMusic) return;
+      try {
+        await lofiMusic.toggle();
+      } catch (e) {
+        errEl.textContent = "MUSIC ERROR: " + (e?.message || e);
+      }
     });
   }
 
@@ -2867,7 +2948,8 @@ function raanForLTAN(date, ltanHours){
     last = now;
 
     if (running) t += dt * speedValue;
-    const theta = omegaEarth * t;
+    // Flip effective Earth spin direction in the Earth-fixed render frame.
+    const theta = -omegaEarth * t;
 
     const camDist = camera.position.length();
     const camH = camDist - Re;
